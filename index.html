@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Coin Catcher</title>
+  <style>
+    :root {
+      --bg: #0f172a; /* slate-900 */
+      --panel: #111827; /* gray-900 */
+      --accent: #22c55e; /* green-500 */
+      --accent-2: #f59e0b; /* amber-500 */
+      --danger: #ef4444; /* red-500 */
+      --muted: #94a3b8; /* slate-400 */
+      --text: #e5e7eb;  /* gray-200 */
+    }
+    html, body {
+      margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji";
+    }
+    .wrap {
+      max-width: 540px; margin: 0 auto; padding: 8px 12px 16px; box-sizing: border-box;
+    }
+    .card {
+      background: linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02));
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 18px; padding: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+    }
+    .header {
+      display:flex; align-items:center; justify-content:space-between; gap:8px; margin: 4px 2px 10px;
+    }
+    .title { font-weight: 700; letter-spacing: .2px; }
+    .stats { display:flex; gap:10px; font-weight:600; }
+    .pill { background: #0b1220; border:1px solid rgba(255,255,255,.08); padding:6px 10px; border-radius:999px; }
+
+    /* Canvas keeps a 9:16 aspect and scales responsively */
+    .stage {
+      position: relative;
+      background: radial-gradient(120% 100% at 50% 0%, #1e293b 0%, #0b1220 60%);
+      border-radius: 16px; overflow: hidden;
+      aspect-ratio: 9/16; width: 100%;
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    canvas { display:block; width:100%; height:100%; }
+
+    .controls { display:flex; gap:8px; justify-content:space-between; margin-top: 10px; }
+    button {
+      flex:1; padding: 12px 14px; border-radius: 12px; border:1px solid rgba(255,255,255,.1);
+      background:#0b1220; color:var(--text); font-weight:700; cursor:pointer;
+      transition: transform .06s ease, background .2s ease;
+    }
+    button:active { transform: translateY(1px) scale(.98); }
+    .primary { background: linear-gradient(180deg, #1b2a40, #0b1220); }
+    .restart { background: linear-gradient(180deg, #1f2d1f, #0b1220); }
+
+    .hint { text-align:center; color:var(--muted); font-size:.9rem; margin-top:8px; }
+
+    /* On very short iframes, make sure everything fits */
+    @media (max-height: 520px) {
+      .wrap { padding: 4px 8px 8px }
+      .controls { gap:6px }
+      button { padding: 10px 12px }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="header">
+        <div class="title">🎮 Coin Catcher</div>
+        <div class="stats">
+          <div class="pill" id="scorePill">النقاط: <b id="score">0</b></div>
+          <div class="pill">⏱️ <b id="time">60</b>s</div>
+        </div>
+      </div>
+      <div class="stage">
+        <canvas id="game" width="360" height="640" aria-label="لعبة التقاط العملات"></canvas>
+      </div>
+      <div class="controls">
+        <button class="primary" id="leftBtn" aria-label="يسار">⬅️ يسار</button>
+        <button class="primary" id="rightBtn" aria-label="يمين">يمين ➡️</button>
+        <button class="restart" id="restart">🔄 إعادة</button>
+      </div>
+      <div class="hint">التحكم بالأسهم ⬅️➡️ أو اللمس. التقط العملات 🟡 وتجنب القنابل 🔴. تنتهي الجولة بعد 60 ثانية.</div>
+    </div>
+  </div>
+
+  <script>
+    (function(){
+      const cvs = document.getElementById('game');
+      const ctx = cvs.getContext('2d');
+      const scoreEl = document.getElementById('score');
+      const timeEl = document.getElementById('time');
+      const leftBtn = document.getElementById('leftBtn');
+      const rightBtn = document.getElementById('rightBtn');
+      const restartBtn = document.getElementById('restart');
+
+      // Game world units are pixels of the internal canvas (360x640). Canvas is scaled by CSS.
+      const W = cvs.width, H = cvs.height;
+      const rnd = (a,b)=>Math.random()*(b-a)+a;
+
+      let running = true, over = false;
+      let tLeft = 60; // seconds
+      let score = 0;
+      let last = performance.now();
+
+      const player = { x: W/2, y: H-60, w: 40, h: 16, vx: 0 };
+
+      /** Entities: coins (good), bombs (bad) **/
+      const drops = [];
+      function spawnDrop(){
+        const isBomb = Math.random() < 0.22; // 22% chance
+        drops.push({
+          x: rnd(20, W-20), y: -20, r: isBomb ? 10 : 8,
+          vy: rnd(70, 130), spin: rnd(-2,2), a: 0, bomb: isBomb
+        });
+      }
+
+      // Input
+      let leftHeld=false,rightHeld=false;
+      window.addEventListener('keydown',e=>{ if(e.key==='ArrowLeft') leftHeld=true; if(e.key==='ArrowRight') rightHeld=true; });
+      window.addEventListener('keyup',e=>{ if(e.key==='ArrowLeft') leftHeld=false; if(e.key==='ArrowRight') rightHeld=false; });
+      leftBtn.addEventListener('pointerdown',()=>leftHeld=true);
+      rightBtn.addEventListener('pointerdown',()=>rightHeld=true);
+      leftBtn.addEventListener('pointerup',()=>leftHeld=false);
+      rightBtn.addEventListener('pointerup',()=>rightHeld=false);
+      leftBtn.addEventListener('pointerleave',()=>leftHeld=false);
+      rightBtn.addEventListener('pointerleave',()=>rightHeld=false);
+
+      restartBtn.onclick = ()=> reset();
+      window.addEventListener('blur',()=> running=false);
+      window.addEventListener('focus',()=>{ if(!over) running=true; req(); });
+
+      function reset(){
+        score=0; tLeft=60; over=false; running=true;
+        drops.length=0; player.x=W/2; player.vx=0; last=performance.now();
+        req();
+      }
+
+      function update(dt){
+        // spawn logic (rate scales slightly with time)
+        let spawnCount = 0; // ensure progress even on slow frames
+        for(let i=0;i<Math.max(1, dt*6);i++) { if(Math.random()<0.18) { spawnDrop(); spawnCount++; } }
+
+        // move player
+        const SPEED = 200; // px/s
+        player.vx = (rightHeld?1:0) - (leftHeld?1:0);
+        player.x += player.vx * SPEED * dt;
+        player.x = Math.max(24, Math.min(W-24, player.x));
+
+        // move drops
+        for(const d of drops){
+          d.y += d.vy*dt; d.a += d.spin*dt;
+        }
+
+        // collisions (AABB vs circle simplified)
+        for(let i=drops.length-1;i>=0;i--){
+          const d = drops[i];
+          if(d.y - d.r > H+30){ drops.splice(i,1); continue; }
+          // player rect
+          const rx = player.x - player.w/2, ry = player.y - player.h/2, rw = player.w, rh = player.h;
+          const cx = Math.max(rx, Math.min(d.x, rx+rw));
+          const cy = Math.max(ry, Math.min(d.y, ry+rh));
+          const dx = d.x - cx, dy = d.y - cy;
+          if(dx*dx + dy*dy <= d.r*d.r){
+            drops.splice(i,1);
+            if(d.bomb){ score = Math.max(0, score-2); flash('#3b0a0a'); }
+            else { score += 1; flash('#1f2d1f'); }
+          }
+        }
+
+        // timer
+        tLeft -= dt; if(tLeft<0){ tLeft=0; running=false; over=true; }
+        scoreEl.textContent = score;
+        timeEl.textContent = Math.ceil(tLeft);
+      }
+
+      let flashAlpha = 0, flashColor = '#000';
+      function flash(color){ flashColor = color; flashAlpha = 0.4; }
+
+      function draw(){
+        // background
+        ctx.clearRect(0,0,W,H);
+        // ground grid
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.lineWidth = 1; ctx.beginPath();
+        for(let y=0;y<H;y+=32){ ctx.moveTo(0,y); ctx.lineTo(W,y); }
+        for(let x=0;x<W;x+=32){ ctx.moveTo(x,0); ctx.lineTo(x,H); }
+        ctx.stroke();
+
+        // player (capsule)
+        ctx.save();
+        ctx.translate(player.x, player.y);
+        ctx.fillStyle = 'rgba(34,197,94,0.95)';
+        roundRect(ctx, -player.w/2, -player.h/2, player.w, player.h, 8);
+        ctx.fill();
+        ctx.restore();
+
+        // drops
+        for(const d of drops){
+          ctx.save();
+          ctx.translate(d.x, d.y);
+          ctx.rotate(d.a);
+          if(d.bomb){
+            // bomb: red circle with fuse
+            ctx.fillStyle = 'rgba(239,68,68,0.95)';
+            circle(ctx, 0, 0, d.r);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+            ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -d.r); ctx.lineTo(0, -d.r-8); ctx.stroke();
+          } else {
+            // coin: amber ring
+            ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(245,158,11,0.95)';
+            circle(ctx, 0, 0, d.r);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // screen flash
+        if(flashAlpha>0){
+          ctx.fillStyle = flashColor; ctx.globalAlpha = flashAlpha;
+          ctx.fillRect(0,0,W,H); ctx.globalAlpha = 1; flashAlpha -= 0.03;
+        }
+
+        // game over banner
+        if(over){
+          ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0,0,W,H);
+          ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+          ctx.font = 'bold 28px system-ui';
+          ctx.fillText('انتهت الجولة!', W/2, H/2 - 16);
+          ctx.font = '600 20px system-ui';
+          ctx.fillText('نقاطك: ' + score + ' — اضغط إعادة للعب مرة أخرى', W/2, H/2 + 16);
+        }
+      }
+
+      function loop(now){
+        const dt = Math.min(0.05, (now - last)/1000);
+        last = now;
+        if(running){ update(dt); }
+        draw();
+        req();
+      }
+
+      function req(){ window.requestAnimationFrame(loop); }
+
+      // helpers
+      function circle(c,x,y,r){ c.beginPath(); c.arc(x,y,r,0,Math.PI*2); }
+      function roundRect(c,x,y,w,h,r){ const rr=Math.min(r,w/2,h/2); c.beginPath(); c.moveTo(x+rr,y); c.arcTo(x+w,y,x+w,y+h,rr); c.arcTo(x+w,y+h,x,y+h,rr); c.arcTo(x,y+h,x,y,rr); c.arcTo(x,y,x+w,y,rr); c.closePath(); }
+
+      // Kick off
+      req();
+    })();
+  </script>
+</body>
+</html>
